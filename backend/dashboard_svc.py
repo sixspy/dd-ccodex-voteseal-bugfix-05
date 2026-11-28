@@ -21,8 +21,18 @@ def dashboard(user=Depends(current_user)):
                 "SELECT status, COUNT(*) c FROM proposals GROUP BY status"
             ).fetchall()
         }
-        queue_ready = c("SELECT COUNT(*) FROM timelock_queue WHERE status='ready'")
-        queue_queued = c("SELECT COUNT(*) FROM timelock_queue WHERE status='queued'")
+        queue_ready = c(
+            "SELECT COUNT(*) FROM timelock_queue q "
+            "WHERE q.status='ready' AND NOT EXISTS ("
+            "SELECT 1 FROM execution_receipts r "
+            "WHERE r.queue_id=q.id AND r.status='official')"
+        )
+        queue_queued = c(
+            "SELECT COUNT(*) FROM timelock_queue q "
+            "WHERE q.status='queued' AND NOT EXISTS ("
+            "SELECT 1 FROM execution_receipts r "
+            "WHERE r.queue_id=q.id AND r.status='official')"
+        )
         frozen_snaps = c("SELECT COUNT(*) FROM power_snapshots WHERE status='frozen'")
         active_delegates = c("SELECT COUNT(*) FROM delegates WHERE status='active'")
         return {

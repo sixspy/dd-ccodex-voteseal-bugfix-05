@@ -14,6 +14,20 @@ from policies import assert_proposal_status, assert_queue_status
 router = APIRouter(prefix="/api/timelock", tags=["timelock"])
 
 
+def mark_queue_executed(conn, queue_id: int, executed_at: float) -> bool:
+    """正式执行同刻把时锁推到 executed。
+
+    只允许 ready -> executed，且必须恰好命中一行；调用方据此裁决整笔回执
+    是否可正式落库（未命中即回滚，正式回执零增）。
+    """
+    cur = conn.execute(
+        "UPDATE timelock_queue SET status='executed', executed_at=? "
+        "WHERE id=? AND status='ready'",
+        (executed_at, queue_id),
+    )
+    return cur.rowcount == 1
+
+
 class QueueIn(BaseModel):
     code: str
     proposal_id: int

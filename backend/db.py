@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 
 from models import DOMAIN, PRODUCT_NAME, SKELETON, SUB_DIRECTION, USERS
@@ -357,7 +358,8 @@ def rows_to_list(rows) -> list:
 
 
 def audit(conn: sqlite3.Connection, actor: str, action: str, target: str, detail: str) -> None:
-    code = f"AUD-{int(time.time() * 1000) % 10_000_000:07d}"
+    # 并发下毫秒可能同刻；追加随机尾避免 code UNIQUE 冲突掩盖真实落痕。
+    code = f"AUD-{int(time.time() * 1000) % 10_000_000:07d}-{uuid.uuid4().hex[:6]}"
     conn.execute(
         "INSERT INTO audit_logs(code,actor,action,target,detail,created_at) VALUES(?,?,?,?,?,?)",
         (code, actor, action, target, detail, time.time()),

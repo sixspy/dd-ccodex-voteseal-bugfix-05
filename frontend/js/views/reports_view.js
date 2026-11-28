@@ -34,6 +34,7 @@ window.VSReports = {
     <div class="panel" v-if="water">
       <h2>时锁水位</h2>
       <p>已过 ETA 仍排队：{{ water.queued_past_eta }}</p>
+      <p>回执-时锁对账未回写：{{ water.receipt_writeback_mismatch }}</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>状态</th><th>数量</th><th>最早 ETA</th><th>最晚 ETA</th></tr></thead>

@@ -19,18 +19,18 @@ class LockBody(BaseModel):
 
 
 def try_acquire(conn, resource_key: str, holder: str, reason: str = "") -> bool:
-    existing = conn.execute(
-        "SELECT * FROM resource_locks WHERE resource_key=?", (resource_key,)
-    ).fetchone()
-    if existing and existing["holder"] != holder:
-        return False
-    if existing:
-        return True
-    conn.execute(
-        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) VALUES(?,?,?,?)",
+    """原子抢占：以 resource_key 唯一约束裁决，抢到即提交。
+
+    先读后写会在并发下双双漏读到未提交行、进而双成；改为单条 upsert，
+    由 SQLite 唯一约束当场裁决，胜者 rowcount=1，败者 rowcount=0。
+    """
+    cur = conn.execute(
+        "INSERT INTO resource_locks(resource_key,holder,reason,created_at) "
+        "VALUES(?,?,?,?) ON CONFLICT(resource_key) DO NOTHING",
         (resource_key, holder, reason, time.time()),
     )
-    return True
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def release(conn, resource_key: str, holder: str | None = None) -> None:

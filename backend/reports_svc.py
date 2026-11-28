@@ -35,7 +35,7 @@ def proposal_funnel(user=Depends(current_user)):
         }
 
 
-# BUGFIX-05 埋雷：报表把旧 ready 当成仍可执行假绿
+# BUGFIX-05 修锚：报表按「回执-时锁对账」判定可执行水位，不得把旧 ready 当仍可执行。
 @router.get("/timelock-waterline")
 def timelock_waterline(user=Depends(current_user)):
     with connect() as conn:
@@ -48,17 +48,37 @@ def timelock_waterline(user=Depends(current_user)):
             "SELECT COUNT(*) c FROM timelock_queue "
             "WHERE status='queued' AND eta_at <= strftime('%s','now')"
         ).fetchone()["c"]
-        return {
-            "by_status": [
+        # 对账：正式回执已落但时锁仍未 executed 的条目即「不再可执行」，须剔除。
+        mismatched = conn.execute(
+            "SELECT q.id FROM timelock_queue q "
+            "JOIN execution_receipts r ON r.queue_id=q.id AND r.status='official' "
+            "WHERE q.status NOT IN ('executed','vetoed','cancelled')"
+        ).fetchall()
+        mismatch_ids = {r["id"] for r in mismatched}
+        by_status = []
+        for r in rows:
+            count = r["c"]
+            if r["status"] in ("ready", "queued"):
+                # 逐个扣除对账面显示已执行、实际仍留可执行态的陈旧条目。
+                stale = conn.execute(
+                    "SELECT COUNT(*) c FROM timelock_queue q "
+                    "JOIN execution_receipts r ON r.queue_id=q.id AND r.status='official' "
+                    "WHERE q.status=? AND q.status NOT IN ('executed','vetoed','cancelled')",
+                    (r["status"],),
+                ).fetchone()["c"]
+                count = max(0, count - stale)
+            by_status.append(
                 {
                     "status": r["status"],
-                    "count": r["c"],
+                    "count": count,
                     "min_eta": r["min_eta"],
                     "max_eta": r["max_eta"],
                 }
-                for r in rows
-            ],
+            )
+        return {
+            "by_status": by_status,
             "queued_past_eta": overdue_ready,
+            "receipt_writeback_mismatch": len(mismatch_ids),
         }
 
 

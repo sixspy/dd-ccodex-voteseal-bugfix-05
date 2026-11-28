@@ -11,6 +11,7 @@ from auth import current_user, require_roles
 from db import audit, connect, row_to_dict, rows_to_list
 from locks import release, try_acquire
 from policies import assert_proposal_status, assert_queue_status
+from timelock_svc import mark_queue_executed
 
 router = APIRouter(prefix="/api/execute", tags=["execute"])
 
@@ -34,6 +35,9 @@ def execute(body: ExecuteIn, user=Depends(require_roles("admin", "delegate"))):
     key = f"execute:{body.queue_id}"
     with connect() as conn:
         if not try_acquire(conn, key, user["username"], "execute"):
+            # 败方只痕：正式回执与时锁零改，仅记一笔争用痕迹。
+            audit(conn, user["username"], "execute.contended", body.code, "执行争用中")
+            conn.commit()
             raise HTTPException(409, "执行争用中")
         try:
             q = conn.execute("SELECT * FROM timelock_queue WHERE id=?", (body.queue_id,)).fetchone()
@@ -55,6 +59,11 @@ def execute(body: ExecuteIn, user=Depends(require_roles("admin", "delegate"))):
                 f"{prop['calldata_digest']}:{body.code}:{time.time()}".encode()
             ).hexdigest()[:32]
             now = time.time()
+            # 回执与时锁终态同刻：先推时锁。ready->executed 未命中则整笔回滚，
+            # 正式回执零增（甲路径口径，不引入影子区）。
+            if not mark_queue_executed(conn, body.queue_id, now):
+                conn.rollback()
+                raise HTTPException(409, "时锁终态回写失败，执行回执未落库")
             cur = conn.execute(
                 "INSERT INTO execution_receipts(code,proposal_id,queue_id,status,tx_digest,executed_by,created_at,note) "
                 "VALUES(?,?,?,?,?,?,?,?)",
@@ -69,15 +78,15 @@ def execute(body: ExecuteIn, user=Depends(require_roles("admin", "delegate"))):
                     body.note,
                 ),
             )
-            # BUGFIX-05 埋雷：execute 写回执后跳过 timelock status=executed
-            # conn.execute(
-            #     "UPDATE timelock_queue SET status='executed', executed_at=? WHERE id=?",
-            #     (now, body.queue_id),
-            # )
             conn.execute("UPDATE proposals SET status='executed' WHERE id=?", (prop["id"],))
             audit(conn, user["username"], "execute.official", body.code, digest)
+            # 同票双写落痕：时锁回写与回执共用同一 digest，便于对账。
+            audit(conn, user["username"], "timelock.executed", q["code"], f"{digest} queue={body.queue_id}")
             conn.commit()
             rid = cur.lastrowid
+        except HTTPException:
+            conn.rollback()
+            raise
         finally:
             release(conn, key, user["username"])
             conn.commit()
